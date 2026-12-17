@@ -27,8 +27,13 @@
 | 逐字节流式接收 | L3 | 31A 独立写出循环、容量检查、索引与顺序全对 |
 | 组帧 / 状态机 | L3 | 多帧、帧间复位、帧头帧尾位置校验、丢字节重同步均已跑通 |
 | GCC 编译与错误定位 | L3 | 编译错误、链接错误、逻辑错误均实际排查过 |
-| 调试器断点 / 单步 | L2 | 已在 Keil + CMSIS-DAP 上实操：断点、F10/F11、Watch、Registers、局部变量作用域；未独立定位过故障 |
-| STM32 寄存器与标准库基础 | L2 | 能独立推导基地址链、用 `offsetof`/`_Static_assert` 验证布局并做缺陷注入测试；未上板驱动 |
+| 调试器断点 / 单步 | L2 | Keil+CMSIS-DAP 与 VS Code+Cortex-Debug(gdb/OpenOCD) 两套均实操：断点、F10/F11、Watch、Registers、按地址读外设寄存器；仍未独立定位过故障 |
+| STM32 寄存器与标准库基础 | L2 | 能从零搭建库函数工程（4 组 26 文件 + 魔术棒七项）并独立点亮 LED；
+已建立「宏配置 → C 代码 → 寄存器值」的对应链；能用位掩码一次配置多个引脚；
+能手写裸地址操作寄存器、拆解 CRL/CRH 的 CNF/MODE 编码；
+已能做 GPIO 输入配置 + 按键软件消抖（第 13 章，KEY1/KEY2 双键）；
+已读通启动文件（向量表/栈顶/`[WEAK]`），能用库函数切 HSE+PLL 到 72MHz 并读 `RCC->CFGR` 验证；
+硬件语义（电平极性、调试器驱动选择）仍需提示 |
 
 ## 3. 已完成且实际验证
 
@@ -465,3 +470,164 @@
     结论：F1 的「上拉输入」= CRL 的 CNF=10 **加** ODR 对应位=1；JTAG 的复位配置
     在效果上等价于对 PB4 执行一次 `GPIO_Init(..., GPIO_Mode_IPU)`。
 - 下一项：第 11 章 从零自建库函数工程 + 点灯（不使用野火现成模板）。
+
+## STM32-04 · 第 11 章 从零新建库函数工程（2026-12-02）
+
+- 成果：`Desktop\learning\stm32\Template` 工程自建完成。
+  4 组 26 文件（Startup 1 / CMSIS 1 / FWlib 23 / User 2），`F7` = 0 Error 0 Warning，
+  下载成功，**PB5 LED 点亮**。
+- 可复用的配置基线（换工程照抄这四行）：
+  - `Device` = STM32F103VE
+  - `Define` = `USE_STDPERIPH_DRIVER,STM32F10X_HD`
+  - `IncludePath` = `..\Libraries\CMSIS;..\Libraries\STM32F10x_StdPeriph_Driver\inc;..\User`
+  - `Optim` = `-O0`，勾 `Use MicroLIB` + `Create HEX File`
+- 三次故障与根因（都有排查价值）：
+  1. **25 Errors**：魔术棒 Define 与 IncludePath 全空 → 宏未定义导致 `stm32f10x_conf.h`
+     里 23 个 `#include` 全失败，一处根因引发 25 条报错。
+  2. **Flash Download failed - Target DLL has been cancelled**：
+     `<Driver>` 仍是 `UL2CM3.DLL`（ULINK2），实际硬件是 CMSIS-DAP。
+  3. **SWD/JTAG Communication Failure**：驱动改对后仍失败，根因是 uvoptx 的
+     `TargetDriverDllRegistry` 缺 `CMSIS_AGDI` 条目，即缺 `-P00`（Port=SW，`01` 才是 JTAG）。
+  2、3 两处由 AI 直接改工程文件（`.bak` 备份留底），学员未参与判断，故不计入能力升级。
+- 代码错误（编译器抓不到的一类）：`GPIO_SetBits` 写成点灯，实为输出高电平 = 灭。
+  共阳极接法需 `GPIO_ResetBits`。**语法完全合法，0 error 0 warning，只是硬件行为反了。**
+- 新增工具链认知：VS Code Keil Assistant 只是外壳，实际调
+  `UV4.exe -b/-r/-f <uvprojx> -j0 -o <log>`；所有配置来自 uvprojx/uvoptx。
+  **UV4 单实例**：Keil 界面开着同一工程时，命令行会复用内存中的旧配置（退出码 20）。
+- 附带问题：main.c 中文注释在 Keil 里乱码（文件 UTF-8 / Keil 默认 GBK），不影响编译。
+- 能力矩阵：STM32 寄存器与标准库基础 保持 **L2**，描述更新为「能从零搭建工程并点灯」。
+- 下一项：第 12 章软件分层（`bsp_led.h` / `bsp_led.c` / `main.c`），三灯同时点亮。
+
+## STM32-05 · 第 12 章 软件分层 + 位掩码（2026-12-02）
+
+- 成果：`Template\User\` 三文件分层，`bsp_led.c` 14 行。
+  `main.c` 只调 `LED_Init()`，不含任何 `GPIO_` 调用。
+  **三个灯（PB0 / PB1 / PB5）同时亮**，`GPIOB->CRL = 0x44384433`。
+- 本课新知识（此前未教，补讲后才动手）：
+  - `GPIO_Pin_x` 是**位图不是编号**：Pin_0=0x01、Pin_1=0x02、Pin_5=0x20，或起来 = `0x23`。
+  - `GPIO_Init` 内部 `for (pinpos=0..7)`：`pos = 1<<pinpos`，
+    `(GPIO_Pin & pos) == pos` 判命中，命中才写 CRL 的 `pinpos<<2` 四位。
+    **一次调用配 N 个引脚，N 由掩码里有几个 1 决定。**
+  - `|` 是按位或（合并位），`||` 是逻辑或（只得 0/1），两者不可混。
+  - **宏必须加外层括号**。实测：`~BAD=0xFFFE` vs `~GOOD=0xFFFC`；
+    `BAD<<4=0x0021` vs `GOOD<<4=0x0030`（文本替换的优先级陷阱）。
+- 反汇编佐证（armcc 5.05，`fromelf --text -c`）：
+  - `MOVS r0,#0x23` —— 掩码是编译期常量，运行时无"合并"动作。
+  - 结构体入栈：`STRH [sp,#0]`(Pin) / `STRB [sp,#3]`(Mode) / `STRB [sp,#2]`(Speed)，
+    印证第 6 章 `offsetof` 是实物。
+- 踩坑（又一类"不报错"）：`LED_PIN_ALL` 里把 `GPIO_Pin_5` 注释掉，
+  编译 0 error 0 warning，只有两灯亮。**语法合法 ≠ 行为正确。**
+  判据：`CRL` 的 bit[23:20] 是 `4` 还是 `3`。
+  同期误判：我曾据 mtime 提前下结论说"未重编"，实际是检查早于构建（20:24:55 vs 20:25:20），
+  教训是**核对时间戳要取当前时间做分母，别用前后两次快照推断**。
+- 新工具链基线（可复用，换工程照抄）：
+  - VS Code + `marus25.cortex-debug` + EIDE 自带 `gcc_arm`(gdb 16.3) + `openocd 0.12.0`
+  - `launch.json`（`Project\.vscode\`）：`servertype=openocd`、
+    `serverpath`→openocd.exe、`searchDir`→`share/openocd/scripts`、
+    `configFiles=[interface/cmsis-dap.cfg, target/stm32f1x.cfg]`、
+    `gdbPath`→arm-none-eabi-gdb.exe、`svdFile`→`STM32F103xx.svd`、`runToEntryPoint=main`
+  - 连通性独立验证：`openocd -c "init; targets; flash probe 0; exit"`
+    → `DPIDR 0x1ba01477` / `device id 0x10036414` / `flash 512 KiB`
+  - 坑：`no response from gdb` = 插件找不到 gdb（需显式给路径，gdb 不在 PATH）；
+    OpenOCD 独占 DAP，与 Keil 调试不能同时开；停止调试必须 `Shift+F5`，否则 3333 端口残留。
+- 知识点（gdb 与宏）：`GPIOB->CRL` 在 gdb 里求值失败 —— **宏在预处理阶段就消失，
+  调试信息里没有 `GPIOB` 这个名字**。替代写法 `*(unsigned int *)0x40010C00`。
+  这是第 6 章「`->` 不产生指令」的直接后果。
+- 能力矩阵：调试器断点/单步保持 **L2**（描述改为双工具链）；
+  STM32 寄存器与标准库基础保持 **L2**（描述加「能用位掩码一次配多引脚」）。
+  未升 L3 的理由：`launch.json` 由 AI 写、故障判据由 AI 给，不是独立定位。
+- 遗留（未强制）：`main.c` 第 1 行 `#include "stm32f10x.h"` 冗余（`bsp_led.h` 已含）。
+- 下一项：第 13 章 GPIO 输入（按键检测，含消抖）+ 第 16–19、21 章（P2 主战场）。
+
+## STM32-06 · 第 8 章 用寄存器点亮 LED（2026-12-03，补记）
+
+- 教材第 8 章例程只有 4 个文件（`main.c` + 精简 `stm32f10x.h` + 启动文件 + 工程），12 行、零库函数调用。
+- 裸地址写法：`*(volatile unsigned int *)(0x40021000+0x18) |= (1u<<3)` 开时钟，
+  `*(volatile unsigned int *)(0x40010C00+0x00)` 清 4 位再写 `0x1`。
+  缺 `volatile` 在 `-O0` 下无碍，开优化会被当死代码删掉。
+- 地址认知：GPIOA `0x40010800` / GPIOB `0x40010C00` 相差 `0x400`；手册写的"偏移 0x00"是相对各自
+  基地址。**GPIOA 与 GPIOB 是两块独立外设，不是同一寄存器的 bit0–3 与 bit4–7**；每个端口自己的
+  CRL 管 0–7 脚、CRH 管 8–15 脚。
+- 四种输出模式（通用/复用 × 推挽/开漏）：点 LED 用 `00` 通用推挽；I2C/多设备共享线用开漏；
+  复用模式下写 ODR 无效，引脚由外设接管。
+- **字面量坑（编译零警告）**：`1111u` 是十进制 1111（`0x457`），`0101u` 是八进制 65（`0x41`）。
+  实测 `CRL &= ~1111u` 会把 PB0/PB1/PB2 三个引脚的配置一起清掉；`0x41` 低 4 位碰巧是
+  `0001`，所以灯还能亮——"现象正确、代码是错的"典型样本。C 无二进制字面量，统一用十六进制。
+- 新寄存器：`BRR`（偏移 `0x14`）写 1 清零，`BSRR` 写 1 置位，单条写指令原子完成，
+  避开 `&= ~` / `|=` 读-改-写期间被中断打断而丢失更新的风险。
+- 混色（共阳极，低电平亮）：PB0+PB1 = 黄，PB0+PB5 = 品红，PB1+PB5 = 青，全亮 = 白（偏青绿）；
+  两个灯只能混出二次色，纯白需要三色 + 调亮度（PWM，后续章节）。
+- 未回报最终上板结果，故不升级能力矩阵。
+
+## STM32-07 · 第 13 章 GPIO 输入—按键检测（2026-12-15）
+
+- 工程 `stm32\13_Key`：从 `Template` 复制，改名三处（`eide.yml` 的 `name`、uvprojx 的
+  `OutputName`、`launch.json` 的 `executable`），`.vscode` 配置原样复用；旧的 `build/` 先清掉再编。
+- 引脚与电路：KEY1 = PA0，KEY2 = PC13（GPIOC 时钟位 `APB2ENR` bit4，PC13 属于 **CRH**）。
+  板载外部下拉电阻，松开读 0、按下读 1（`KEY_ON = 1`），因此配 **`GPIO_Mode_IN_FLOATING`**
+  ——有外部电阻就不开内部上下拉，避免两个电阻互相分压。
+- `Key_Init()`：一次开两个时钟（`RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOC`），
+  同一结构体改 `GPIO_Pin` 后调两次 `GPIO_Init` 分别写 GPIOA 与 GPIOC。
+- 错误：同一 `bsp_key.c` 里残留骨架 `Key_Scan(void)` 又新写了 `Key_Scan(GPIO_TypeDef*, uint16_t)`
+  → armcc(247) `function "Key_Scan" has already been defined`；删掉旧函数即解决。
+- 消抖实现：读到按下 → 延时 10ms → 再读确认 → `while` 等松手 → 返回 1；延时为空循环
+  `Key_DelayMs`，循环变量必须 `volatile`（否则 `-O2` 下整段被优化掉）。
+- 上板现象：KEY1 三灯全亮（`GPIO_ResetBits`）、KEY2 三灯全灭（`GPIO_SetBits`），通过。
+- 自测回顾：`GPIO_Pin_x` 是位图（Pin_0=0x01、Pin_1=0x02、Pin_5=0x20，或起来 = `0x23`）；
+  `ResetBits` 背后是 `BRR` 写 1 清零，`SetBits` 背后是 `BSRR` 写 1 置位。
+- 待改进：`GPIO_Speed` 未填（输入模式无影响，改输出模式会漏）；`bsp_key.c` 里残留旧 TODO 注释。
+- 学员决定（12-15）：**暂不做移植考虑**，头文件宏、散写 `GPIOA`/`GPIO_Pin_0` 不再作为问题项。
+- 能力矩阵：STM32 寄存器与标准库基础保持 **L2**（描述补「GPIO 输入 + 软件消抖」）。
+  未升 L3 理由：消抖模板由 AI 给出，重复定义问题也是 AI 先指出。
+- 下一项：第 15 章启动文件详解（只读），随后进 P2（第 16–19、21 章）。
+
+## STM32-08 · 第 15 章 启动文件详解（2026-12-16）
+
+- 讲义：`stm32\LESSON_STM32_04.md`。只读章，不写代码。
+- 核心：复位后硬件只做两件事——从 `0x00000000` 取第一个字装入 **MSP**（主栈指针），
+  从 `0x00000004` 取第二个字装入 **PC**。所以向量表第 1 格必须是栈顶 `__initial_sp`，
+  第 2 格必须是 `Reset_Handler`。
+- 本工程实测（map/hex）：`__Vectors = 0x08000000` 大小 `0x130`（76 个入口）、
+  `Reset_Handler = 0x08000145`（最低位 1 = Thumb 状态）、`__initial_sp = 0x20000400`。
+- 栈顶算法：RAM 起始 `0x20000000` + `Stack_Size 0x400`（1KB）= `0x20000400`。
+  栈向下增长（满减栈），栈指针必须给**最高地址**；若误填 `0x20000000`，
+  第一次压栈即 `SP = 0x1FFFFFFC` 越界 → HardFault → 掉进 `HardFault_Handler` 的 `B .` 死循环。
+- `Reset_Handler` 四步：`LDR R0,=SystemInit; BLX R0` → `LDR R0,=__main; BX R0`。
+  `__main` 是 ARM 库的 C 环境启动器（拷 `.data` 初值、清 `.bss`、建堆栈），
+  不是用户 `main()`；跳过它全局变量初值会是随机值。先调 `SystemInit` 是因为
+  `SystemCoreClock` 等后续一切依赖时钟已配好。
+- `[WEAK]` 机制：启动文件为 60 多个中断挂了弱定义 `B .`，C 里写同名强定义即可覆盖；
+  名字拼错一位就链接到默认死循环。例：`EXTI0_IRQHandler`。
+- 自测反馈：五题初次答"不会"，用比喻+图示重讲后，能答出"`0x20000000` 是 RAM 起始地址，
+  不是栈顶"，并在提示下推出越界后果。
+- 附带修复：`eide.yml` 的 `name` 改回与产物一致（EIDE 会以 uvprojx 工程名为准输出
+  `Template.axf`，`launch.json` 的 `executable` 须与之一致，否则 gdb 加载失败报
+  `Could not start gdb, no response from gdb`）。
+
+## STM32-09 · 第 16 章 RCC 配置系统时钟（2026-12-16）
+
+- 讲义：`stm32\LESSON_STM32_05.md`；工程 `stm32\16_RCC`（从 13_Key 复制，
+  放入野火 `bsp_clkconfig.c/h`，登记进 eide.yml 与 uvprojx 的 User 组）。
+- 时钟树：HSE 8MHz → PLL ×9 → SYSCLK/HCLK 72MHz；APB2 ÷1 = 72MHz；**APB1 ÷2 = 36MHz**（上限 36M）。
+  上电默认内部 HSI 8MHz（不准），`SystemInit()` 在进 `main` 前已切到 HSE+PLL。
+- `SetSysClockTo72` 六步：`RCC_DeInit` → 开 HSE 并等 `HSERDY` → Flash 预取 + `Latency_2`
+  → 配 AHB/APB2/APB1 分频 → `PLLConfig(HSE_Div1, Mul_9)` → 开 PLL 等 `PLLRDY`
+  → `SYSCLKConfig(PLLCLK)` 并读 `SWS` 确认切换完成。
+  `CR` 里 ON 是请求、RDY 是就绪；`CFGR` 里 SW 是请求、SWS 是当前实际。
+- 关键坑：72MHz 不设 Flash 等待周期会 HardFault；HSI 进 PLL 必须先 ÷2，
+  最高 `4×16 = 64MHz`，到不了 72MHz，故必须用外部晶振。
+- `HSE_SetSysClock` 第一句 `RCC_DeInit()` 会复位所有外设时钟（含 GPIOB），
+  所以**时钟配置必须写在 `LED_Init()` 之前**，写反灯不亮且无报错。
+- 自测 5 题全对：APB1 超上限、HSI÷2 最高 64M、不设等待周期进 HardFault、
+  SW/SWS 区别、时钟没配对导致串口波特率差 9 倍乱码。
+- 实测验证（VS Code Watch 读 `*(unsigned int*)0x40021004`）：
+  - `RCC_PLLMul_2`（16MHz）→ `0x0001040A`（PLLMUL=0000 表示 ×2，不是关闭）
+  - `RCC_PLLMul_9`（72MHz）→ `0x001D040A`（多出 `0x1C0000` = `0111 << 18`）
+  - 拆位：`SW=SWS=10`(PLL)、`PLLSRC=1`(HSE)、`PPRE1=100`(÷2)、`PPRE2=000`(÷1)。
+- 调试小坑：Watch 窗口只收 C 表达式，把 `p/x` 写进去报
+  `<var-create: unable to create variable object>`；`p/x` 是 gdb 命令，应写在调试控制台，
+  Watch 里只写 `*(unsigned int*)0x40021004`。
+- 遗留：`Delay()` 为软件空循环，16MHz 与 72MHz 的闪烁倍率仅定性观察，未精确计时；
+  第 19 章 SysTick 解决。
+- 能力矩阵：「STM32 寄存器与标准库基础」仍 **L2**，描述补「RCC 时钟树 + CFGR 验证」。
+- 下一项：第 17 章 中断（NVIC + 优先级分组），随后第 18 章 EXTI（可把 KEY1/KEY2 改成中断触发）。
