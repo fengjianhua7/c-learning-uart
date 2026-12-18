@@ -33,6 +33,8 @@
 能手写裸地址操作寄存器、拆解 CRL/CRH 的 CNF/MODE 编码；
 已能做 GPIO 输入配置 + 按键软件消抖（第 13 章，KEY1/KEY2 双键）；
 已读通启动文件（向量表/栈顶/`[WEAK]`），能用库函数切 HSE+PLL 到 72MHz 并读 `RCC->CFGR` 验证；
+已用 NVIC 配置中断优先级分组并验证抢占嵌套（第 17 章，软件触发 EXTI0/EXTI1）；
+已打通 EXTI 外部中断（第 18 章，PA0 上升沿 → AFIO 选线 → EXTI0 → NVIC → ISR，含清 PR 标志）；
 硬件语义（电平极性、调试器驱动选择）仍需提示 |
 
 ## 3. 已完成且实际验证
@@ -631,3 +633,52 @@
   第 19 章 SysTick 解决。
 - 能力矩阵：「STM32 寄存器与标准库基础」仍 **L2**，描述补「RCC 时钟树 + CFGR 验证」。
 - 下一项：第 17 章 中断（NVIC + 优先级分组），随后第 18 章 EXTI（可把 KEY1/KEY2 改成中断触发）。
+
+## STM32-10 · 第 17 章 STM32 中断应用概览（2026-12-17）
+
+- 讲义：`stm32\LESSON_STM32_06.md`。本章无配套例程，验证靠软件触发。
+- 概念：异常 = 中断；系统异常 8 个（编号负数，`SysTick_IRQn=-1`、`HardFault_IRQn=-13`）、
+  外部中断 60 个（编号从 0 起，`EXTI0_IRQn=6`）；Reset/NMI/HardFault 优先级硬件定死，其余可编程。
+- NVIC（Nested Vectored Interrupt Controller，嵌套向量中断控制器）基址 `0xE000E100`，
+  常用寄存器：`ISER[n]` 使能、`ICER[n]` 失能、`IP[n]` 优先级、`STIR` 软件触发。
+  通道号 n 的算法：`ISER[n>>5] |= 1u << (n & 0x1F)`；`IP[n]` 每通道 1 字节、F103 只用高 4 位。
+- 优先级：数值**越小越高**；4 位按分组拆成抢占（preemption）+ 子优先级（sub），5 组
+  （组号 = 抢占位数，子位数 = 4 - 组号）；由 `SCB->AIRCR` 的 `PRIGROUP[10:8]` 决定；
+  `NVIC_PriorityGroupConfig()` 全程序只调一次（放 main 开头）。
+- 写 IP 公式：`((preempt << 子位数) | sub) << 4`；`NVIC_Init` 内部先从 AIRCR 反推分组再算。
+- 自测批改：Q1 ✓（Group2、抢占3、子2 → 高 4 位 0xE，实际字节 0xE0）；Q2 ✓（A 先、B 不能打断）；
+  Q3 前半 ✗——误以为"抢占相同、子优先级更高就能打断"，实际**子优先级不能抢占，只能排队**；
+  后半 ✓（抢占 3 数值更大 = 更低，不能打断）。已用"推门插队 vs 门口排队"重讲。
+- 工程 `stm32\17_Interrupt`（从 16_RCC 复制，产物仍 `Template.axf`）：
+  - 软件触发验证：`NVIC_PriorityGroupConfig(Group_2)` + `NVIC_Init(EXTI0_IRQn, 抢占1, 子1, ENABLE)`
+    + 主循环 `NVIC->STIR = EXTI0_IRQn;`（STIR 标 `__O` 只写，只能整体赋值）
+    + `stm32f10x_it.c` 写 `EXTI0_IRQHandler` 翻转 PB0（`GPIOB->ODR ^= GPIO_Pin_0`）。
+  - 嵌套演示：EXTI0 抢占 2（亮 PB0、内部写 STIR 触发 EXTI1、延时、灭 PB0），
+    EXTI1 抢占 1（亮 PB1、延时、灭 PB1）。抢占 1 < 2 → PB1 在 PB0 亮着时闪（嵌套成功）；
+    改成抢占 3 → PB0 灭后 PB1 才闪（只能挂起排队）。演示用 ISR 内延时，非正常写法。
+  - 寄存器对照：`NVIC->IP[6]=0x80`、`NVIC->IP[7]=0x40`（0x40 < 0x80 更高）、`NVIC->ISER[0]=0xC0`。
+  - 学员回报"实验好了"（未细述现象）。
+- 能力矩阵：「STM32 寄存器与标准库基础」仍 L2，描述补「NVIC 配置 + 优先级分组 + 中断嵌套验证」。
+- 下一项：第 18 章 EXTI 外部中断（PA0 真实上升沿触发，把 13_Key 的轮询按键改成中断）。
+
+## STM32-11 · 第 18 章 EXTI 外部中断（2026-12-17）
+
+- 讲义：`stm32\LESSON_STM32_07.md`；工程 `stm32\18_EXTI`（从 17_Interrupt 复制，清旧 build）。
+- 链路：`PA0 → AFIO 选线 → EXTI 边沿检测 → EXTI_IMR 屏蔽 → EXTI_PR 挂起 → NVIC → ISR`。
+- 五步配置（`User\bsp_exti.c`，`EXTI_Key_Config()`）：
+  ① 开时钟 `RCC_APB2Periph_GPIOA | RCC_APB2Periph_AFIO`（AFIO 时钟最易漏）；
+  ② PA0 配 `GPIO_Mode_IN_FLOATING`（板上已有外部下拉）；
+  ③ `GPIO_EXTILineConfig(GPIO_PortSourceGPIOA, GPIO_PinSource0)` → 写 `AFIO_EXTICR1` 的 EXTI0[3:0]=0000；
+  ④ `EXTI_Init`：`EXTI_Line0` + `EXTI_Mode_Interrupt` + `EXTI_Trigger_Rising` + `EXTI_LineCmd=ENABLE`；
+  ⑤ NVIC：`NVIC_PriorityGroupConfig(Group_2)` + `EXTI0_IRQn`（抢占 1、子 1、ENABLE）。
+- ISR（`stm32f10x_it.c`）：`EXTI0_IRQHandler` 内 `EXTI_GetITStatus(EXTI_Line0) != RESET` →
+  `GPIOB->ODR ^= GPIO_Pin_0` 翻转 PB0 → **`EXTI_ClearITPendingBit(EXTI_Line0)` 手动清挂起位**。
+  与第 17 章 STIR 触发的区别：STIR 挂起位在 NVIC，进 ISR 硬件自动清；真实 EXTI 的 PR 位必须软件清，
+  不清则退出后立刻重进，现象像卡死。
+- `main.c`：只 `LED_Init(); EXTI_Key_Config();`，`while(1)` 空转——中断替代轮询。
+- 关键事实：EXTI 共 20 条线（0~15 给 GPIO，16~19 给 PVD/RTC/USB/以太网）；同号线只能挂一个端口
+  （PA0 与 PB0 不能同用 EXTI0，第二个键须换线，PC13 → EXTI13 → `EXTI15_10_IRQn`）；
+  边沿选择：按下 0→1 用 Rising；`EXTI_PR` 写 1 清除；中断内不放 Delay，消抖应置标志交主循环。
+- 学员回报「实验后效果符合预期」（KEY1 按一下 PB0 翻转、按住 3 秒只翻一次）。
+- 能力矩阵：「STM32 寄存器与标准库基础」仍 L2，描述补「EXTI 外部中断链路 + 清 PR 标志」。
+- 下一项：第 19 章 SysTick 系统滴答定时器（把软件空循环 Delay 换成微秒级精确延时，并做 1ms 时基）。

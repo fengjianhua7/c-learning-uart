@@ -154,14 +154,34 @@ void SysTick_Handler(void)
 {
 }*/
 
-/* ====================== 第 17 章 · 中断服务函数 ======================
- * 名字与 startup_stm32f10x_hd.s 向量表里 EXTI0 的入口一字不差，
- * 链接时会覆盖启动文件里的 [WEAK] 空实现（B . 死循环）。
- * 中断里只做最少的事：翻转 PB0。
- * ==================================================================== */
+/* ====================== 第 17 章 · 两个中断的嵌套演示 ======================
+ * 只用于看清“抢占优先级”到底是怎么起作用的，正常程序不要在 ISR 里放延时。
+ *
+ * EXTI0（抢占 2，较低）：亮 PB0 → 触发 EXTI1 → 延时 → 灭 PB0
+ * EXTI1（抢占 1，较高）：亮 PB1 → 延时 → 灭 PB1
+ *
+ * 预期：PB0 亮着的期间 PB1 闪一下（EXTI1 抢占成功，嵌套进 EXTI0 里执行）
+ * ======================================================================== */
+static void Irq_Delay(volatile uint32_t n)
+{
+    while (n--)
+    {
+    }
+}
+
 void EXTI0_IRQHandler(void)
 {
-    GPIOB->ODR ^= GPIO_Pin_0; /* 翻转 PB0（异或：原来亮就灭，原来灭就亮） */
+    GPIO_ResetBits(GPIOB, GPIO_Pin_0); /* PB0 亮：进入 ISR0 */
+    NVIC->STIR = EXTI1_IRQn;           /* 在 ISR0 里触发 ISR1（相当于“来了一个更高优先级的中断”） */
+    Irq_Delay(2000000);                /* 故意做长活，给 ISR1 留出抢占的窗口（仅演示用） */
+    GPIO_SetBits(GPIOB, GPIO_Pin_0);   /* PB0 灭：离开 ISR0 */
+}
+
+void EXTI1_IRQHandler(void)
+{
+    GPIO_ResetBits(GPIOB, GPIO_Pin_1); /* PB1 亮：进入 ISR1 */
+    Irq_Delay(2000000);
+    GPIO_SetBits(GPIOB, GPIO_Pin_1);   /* PB1 灭：离开 ISR1 */
 }
 
 /**
