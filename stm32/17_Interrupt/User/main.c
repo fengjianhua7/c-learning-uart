@@ -13,7 +13,10 @@ int main(void)
 {
     NVIC_InitTypeDef NVIC_InitStructure;
 
-    HSE_SetSysClock(RCC_PLLMul_5); /* 72MHz（你之前改成 Mul_2 测过速度，这里改回 72MHz） */
+    HSE_SetSysClock(RCC_PLLMul_9); /* 72MHz（你之前改成 Mul_2 测过速度，这里改回 72MHz）
+                                     注意：倍频系数必须与注释一致 —— HSE 8MHz × 9 = 72MHz；
+                                     写成 Mul_5 实际只跑 40MHz，注释说 72 就是自相矛盾。
+                                     讲义第 16 章实测 CFGR=0x001D040A → PLLMUL[21:18]=9，对应的就是这个值。 */
     LED_Init();                    /* 三个 LED 初始为灭（高电平） */
 
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2); /* 2 位抢占 + 2 位子，全程序只调一次 */
