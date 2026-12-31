@@ -1,0 +1,31 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "STM32F103VE (CMSIS-DAP)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "openocd",
+            "cwd": "${workspaceFolder}",
+
+            "executable": "${workspaceFolder}/build/Target 1/Template_F103VE.axf",
+            "device": "STM32F103VE",
+            "svdFile": "${workspaceFolder}/.pack/Keil/STM32F1xx_DFP.2.3.0/SVD/STM32F103xx.svd",
+
+            "serverpath": "C:/Users/fengjianhua/.eide/tools/openocd_7a1adfbec_mingw32/bin/openocd.exe",
+            "searchDir": [
+                "C:/Users/fengjianhua/.eide/tools/openocd_7a1adfbec_mingw32/share/openocd/scripts"
+            ],
+            "configFiles": [
+                "interface/cmsis-dap.cfg",
+                "target/stm32f1x.cfg"
+            ],
+
+            "gdbPath": "C:/Users/fengjianhua/.eide/tools/gcc_arm/bin/arm-none-eabi-gdb.exe",
+            "armToolchainPath": "C:/Users/fengjianhua/.eide/tools/gcc_arm/bin",
+
+            "runToEntryPoint": "main",
+            "showDevDebugOutput": "none"
+        }
+    ]
+}

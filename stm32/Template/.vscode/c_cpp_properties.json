@@ -1,0 +1,25 @@
+{
+    "configurations": [
+        {
+            "name": "STM32F103VE",
+            "includePath": [
+                "c:/Users/fengjianhua/Desktop/learning/stm32/Template/Libraries/CMSIS",
+                "c:/Users/fengjianhua/Desktop/learning/stm32/Template/Libraries/STM32F10x_StdPeriph_Driver/inc",
+                "c:/Users/fengjianhua/Desktop/learning/stm32/Template/User",
+                "D:/Aruanjianxiazai/keil5/ARM/ARMCC/include"
+            ],
+            "defines": [
+                "USE_STDPERIPH_DRIVER",
+                "STM32F10X_HD",
+                "__CC_ARM"
+            ],
+            "forcedInclude": [
+                "c:/Users/fengjianhua/Desktop/learning/stm32/Template/User/stm32f10x_conf.h"
+            ],
+            "cStandard": "c11",
+            "cppStandard": "c++11",
+            "intelliSenseMode": "gcc-arm"
+        }
+    ],
+    "version": 4
+}
